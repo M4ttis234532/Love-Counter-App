@@ -10,10 +10,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.File
+import java.time.DateTimeException
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.util.Locale
 import java.util.UUID
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /** Eintrag im Kalender, z. B. "Erster Kuss". */
 data class Memory(
@@ -40,6 +46,68 @@ data class Couple(
     val start: LocalDateTime? = null
 )
 
+/** Kategorien im Notizbuch. Allergien stehen bewusst ganz oben. */
+enum class NoteCategory(val label: String, val emoji: String) {
+    ALLERGIES("Allergien", "⚠️"),
+    LIKES("Mag", "💗"),
+    DISLIKES("Mag nicht", "🚫"),
+    FOOD("Essen & Trinken", "🍽️"),
+    IMPORTANT("Wichtig", "⭐"),
+    PAST("Vergangenheit", "📖"),
+    SCHOOL("Schulzeit", "🎒"),
+    PEOPLE("Familie & Freunde", "👪"),
+    OTHER("Sonstiges", "📝")
+}
+
+/** Notiz über die andere Person, z. B. "Mag keine Oliven" oder "Allergisch gegen Nüsse". */
+data class Note(
+    val id: String = UUID.randomUUID().toString(),
+    val category: NoteCategory,
+    val title: String,
+    val text: String,
+    val created: LocalDate = LocalDate.now(),
+    val updated: LocalDate = LocalDate.now()
+)
+
+/** Geburtstag einer Person, z. B. "Mama" am 12. März. Das Geburtsjahr ist optional. */
+data class Birthday(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val relation: String,
+    val month: Int,
+    val day: Int,
+    val year: Int? = null
+)
+
+/** Der Geburtstag in einem bestimmten Jahr (29.2. wird in Nicht-Schaltjahren zum 28.2.). */
+fun Birthday.dateIn(year: Int): LocalDate =
+    try {
+        LocalDate.of(year, month, day)
+    } catch (e: DateTimeException) {
+        LocalDate.of(year, 2, 28)
+    }
+
+/** Der nächste Geburtstag ab heute (heute selbst zählt mit). */
+fun Birthday.nextDate(today: LocalDate = LocalDate.now()): LocalDate {
+    val thisYear = dateIn(today.year)
+    return if (thisYear.isBefore(today)) dateIn(today.year + 1) else thisYear
+}
+
+/** Alter, das die Person am nächsten Geburtstag erreicht (null ohne Geburtsjahr). */
+fun Birthday.turningAge(today: LocalDate = LocalDate.now()): Int? =
+    year?.let { nextDate(today).year - it }
+
+/** Macht aus einem Titel einen gültigen Datei-/Ordnernamen. */
+fun safeFileName(raw: String, fallback: String = "Album"): String {
+    val cleaned = raw
+        .replace(Regex("[\\\\/:*?\"<>|\\r\\n\\t]"), "_")
+        .trim()
+        .trim('.')
+        .take(60)
+        .trim()
+    return cleaned.ifBlank { fallback }
+}
+
 /**
  * Hält alle Daten im Speicher (Compose-State) und sichert sie als JSON
  * in den SharedPreferences. Fotos werden in den App-Speicher kopiert.
@@ -52,6 +120,8 @@ class LoveStore(private val context: Context) {
         private set
     val memories = mutableStateListOf<Memory>()
     val events = mutableStateListOf<LoveEvent>()
+    val notes = mutableStateListOf<Note>()
+    val birthdays = mutableStateListOf<Birthday>()
 
     init {
         load()
@@ -74,6 +144,32 @@ class LoveStore(private val context: Context) {
 
     fun deleteMemory(id: String) {
         memories.removeAll { it.id == id }
+        save()
+    }
+
+    // ---------- Geburtstage ----------
+
+    fun upsertBirthday(birthday: Birthday) {
+        val i = birthdays.indexOfFirst { it.id == birthday.id }
+        if (i >= 0) birthdays[i] = birthday else birthdays.add(birthday)
+        save()
+    }
+
+    fun deleteBirthday(id: String) {
+        birthdays.removeAll { it.id == id }
+        save()
+    }
+
+    // ---------- Notizbuch ----------
+
+    fun upsertNote(note: Note) {
+        val i = notes.indexOfFirst { it.id == note.id }
+        if (i >= 0) notes[i] = note else notes.add(note)
+        save()
+    }
+
+    fun deleteNote(id: String) {
+        notes.removeAll { it.id == id }
         save()
     }
 
@@ -125,6 +221,58 @@ class LoveStore(private val context: Context) {
         }
     }
 
+    // ---------- Export ----------
+
+    /**
+     * Packt die Fotos der Alben (Events) in eine ZIP-Datei: pro Album ein Ordner mit
+     * durchnummerierten Fotos in Originalqualität und einer Info.txt.
+     */
+    suspend fun exportEventsZip(target: Uri, list: List<LoveEvent>): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val output = context.contentResolver.openOutputStream(target) ?: return@withContext false
+            ZipOutputStream(BufferedOutputStream(output)).use { zip ->
+                // Fotos sind schon komprimiert, deshalb ohne Kompression: schnell und gleich groß.
+                zip.setLevel(Deflater.NO_COMPRESSION)
+                val usedFolders = HashSet<String>()
+                list.forEach { ev ->
+                    var folder = safeFileName(ev.title)
+                    var counter = 2
+                    while (!usedFolders.add(folder.lowercase(Locale.ROOT))) {
+                        folder = safeFileName(ev.title) + " (" + counter + ")"
+                        counter++
+                    }
+
+                    val info = buildString {
+                        appendLine(ev.title)
+                        appendLine(ev.rangeText())
+                        if (ev.description.isNotBlank()) {
+                            appendLine()
+                            appendLine(ev.description)
+                        }
+                        appendLine()
+                        appendLine("Fotos: " + ev.photos.size)
+                    }
+                    zip.putNextEntry(ZipEntry("$folder/Info.txt"))
+                    zip.write(info.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+
+                    ev.photos.forEachIndexed { index, name ->
+                        val file = photoFile(name)
+                        if (file.exists()) {
+                            val number = String.format(Locale.US, "%03d", index + 1)
+                            zip.putNextEntry(ZipEntry("$folder/$number.jpg"))
+                            file.inputStream().use { it.copyTo(zip) }
+                            zip.closeEntry()
+                        }
+                    }
+                }
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     // ---------- Speichern / Laden ----------
 
     private fun save() {
@@ -157,6 +305,33 @@ class LoveStore(private val context: Context) {
             evArray.put(o)
         }
         root.put("events", evArray)
+
+        val noteArray = JSONArray()
+        notes.forEach { n ->
+            noteArray.put(
+                JSONObject()
+                    .put("id", n.id)
+                    .put("category", n.category.name)
+                    .put("title", n.title)
+                    .put("text", n.text)
+                    .put("created", n.created.toString())
+                    .put("updated", n.updated.toString())
+            )
+        }
+        root.put("notes", noteArray)
+
+        val birthdayArray = JSONArray()
+        birthdays.forEach { b ->
+            val o = JSONObject()
+                .put("id", b.id)
+                .put("name", b.name)
+                .put("relation", b.relation)
+                .put("month", b.month)
+                .put("day", b.day)
+            if (b.year != null) o.put("year", b.year)
+            birthdayArray.put(o)
+        }
+        root.put("birthdays", birthdayArray)
 
         prefs.edit().putString("data", root.toString()).apply()
     }
@@ -200,6 +375,39 @@ class LoveStore(private val context: Context) {
                         endDate = if (endText.isNotBlank()) LocalDate.parse(endText) else null,
                         description = o.optString("description"),
                         photos = photos
+                    )
+                )
+            }
+
+            val noteArray = root.optJSONArray("notes") ?: JSONArray()
+            for (i in 0 until noteArray.length()) {
+                val o = noteArray.getJSONObject(i)
+                val created = runCatching { LocalDate.parse(o.optString("created")) }.getOrDefault(LocalDate.now())
+                val updated = runCatching { LocalDate.parse(o.optString("updated")) }.getOrDefault(created)
+                notes.add(
+                    Note(
+                        id = o.getString("id"),
+                        category = NoteCategory.entries.firstOrNull { it.name == o.optString("category") }
+                            ?: NoteCategory.OTHER,
+                        title = o.optString("title"),
+                        text = o.optString("text"),
+                        created = created,
+                        updated = updated
+                    )
+                )
+            }
+
+            val birthdayArray = root.optJSONArray("birthdays") ?: JSONArray()
+            for (i in 0 until birthdayArray.length()) {
+                val o = birthdayArray.getJSONObject(i)
+                birthdays.add(
+                    Birthday(
+                        id = o.getString("id"),
+                        name = o.optString("name"),
+                        relation = o.optString("relation"),
+                        month = o.getInt("month"),
+                        day = o.getInt("day"),
+                        year = if (o.has("year")) o.getInt("year") else null
                     )
                 )
             }

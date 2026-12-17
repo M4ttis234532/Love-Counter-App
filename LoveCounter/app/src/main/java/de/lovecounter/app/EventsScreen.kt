@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Flight
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -48,6 +49,7 @@ import java.time.LocalDate
 fun EventsScreen(store: LoveStore, onOpen: (String) -> Unit) {
     var showCreate by remember { mutableStateOf(false) }
     val sorted = store.events.sortedByDescending { it.startDate }
+    val exportAlbums = rememberAlbumExporter(store)
 
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -87,6 +89,15 @@ fun EventsScreen(store: LoveStore, onOpen: (String) -> Unit) {
                             )
                         }
                     }
+                }
+                if (sorted.any { it.photos.isNotEmpty() }) {
+                    PickerButton(
+                        icon = Icons.Filled.Archive,
+                        text = "Alle Alben als ZIP exportieren",
+                        onClick = {
+                            exportAlbums(sorted.filter { it.photos.isNotEmpty() }, "LoveCounter_Alben.zip")
+                        }
+                    )
                 }
                 sorted.forEach { ev -> EventCard(store, ev, onClick = { onOpen(ev.id) }) }
                 Spacer(Modifier.height(72.dp))

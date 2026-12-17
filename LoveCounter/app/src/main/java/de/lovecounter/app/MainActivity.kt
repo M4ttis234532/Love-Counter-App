@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.Cake
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Flight
@@ -26,6 +28,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.sp
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -85,6 +88,20 @@ fun LoveApp(store: LoveStore) {
                     label = { Text("Events") },
                     colors = colors
                 )
+                NavigationBarItem(
+                    selected = tab == 3,
+                    onClick = { tab = 3 },
+                    icon = { Icon(Icons.Filled.Book, contentDescription = null) },
+                    label = { Text("Notizbuch") },
+                    colors = colors
+                )
+                NavigationBarItem(
+                    selected = tab == 4,
+                    onClick = { tab = 4 },
+                    icon = { Icon(Icons.Filled.Cake, contentDescription = null) },
+                    label = { Text("Geburtstage", maxLines = 1, fontSize = 11.sp) },
+                    colors = colors
+                )
             }
         }
     ) { padding ->
@@ -92,7 +109,9 @@ fun LoveApp(store: LoveStore) {
             when (tab) {
                 0 -> CounterScreen(store)
                 1 -> CalendarScreen(store, onOpenEvent = { openEventId = it })
-                else -> EventsScreen(store, onOpen = { openEventId = it })
+                2 -> EventsScreen(store, onOpen = { openEventId = it })
+                3 -> NotebookScreen(store)
+                else -> BirthdaysScreen(store)
             }
         }
     }
